@@ -1,4 +1,3 @@
-from comet_ml import Experiment
 import os
 import torch
 import hydra
@@ -6,12 +5,12 @@ from omegaconf import DictConfig, OmegaConf
 from trainer.trainer import Trainer
 from dataloader.large_dataset import Cath
 from model.egnn_pytorch.egnn_net import EGNN_NET
-from model.ipa.ipa_net import IPANetPredictor
+from torch_geometric.data import Batch
 from torch.utils.data import DataLoader
 from model.prior_diff import Prior_Diff
 from torch.optim import Adam, lr_scheduler
 from utils import set_seed
-from dataloader.collator import CollatorDiff
+
 
 
 def count_parameters(model):
@@ -21,6 +20,7 @@ def count_parameters(model):
 @hydra.main(version_base=None, config_path="conf", config_name="diff_config")
 def main(cfg: DictConfig):
     if cfg.comet.use:
+        from comet_ml import Experiment
         experiment = Experiment(
             project_name=cfg.comet.project_name,
             workspace=cfg.comet.workspace,
@@ -58,7 +58,7 @@ def main(cfg: DictConfig):
     else:
         raise ValueError(f"unknown dataset")
 
-    collator = CollatorDiff()
+    collator = Batch.from_data_list
 
     train_dataloader = DataLoader(train_dataset, batch_size=cfg.train.batch_size, shuffle=True, num_workers=8,
                                   collate_fn=collator)
@@ -76,15 +76,9 @@ def main(cfg: DictConfig):
                      update_global=cfg.model.update_global, embedding=cfg.model.embedding,
                      embedding_dim=cfg.model.embedding_dim, norm_feat=cfg.model.norm_feat, embed_ss=cfg.model.embed_ss)
 
-    prior_model = IPANetPredictor(dropout=cfg.model.ipa_drop_out)
-    prior_checkpoint = torch.load(cfg.prior_model.path)
-    prior_model.load_state_dict(prior_checkpoint['model'], strict=False)
-
-    diffusion_model = Prior_Diff(model, prior_model, timesteps=cfg.diffusion.timesteps,
+    diffusion_model = Prior_Diff(model, timesteps=cfg.diffusion.timesteps,
                                  objective=cfg.diffusion.objective,
                                  noise_type=cfg.diffusion.noise_type, sample_method=cfg.diffusion.sample_method,
-                                 min_mask_ratio=cfg.mask_prior.min_mask_ratio,
-                                 dev_mask_ratio=cfg.mask_prior.dev_mask_ratio,
                                  marginal_dist_path=cfg.dataset.marginal_train_dir,
                                  ensemble_num=cfg.diffusion.ensemble_num)
 

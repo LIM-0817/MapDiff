@@ -14,7 +14,9 @@ try:
     import torch_geometric
     from torch_geometric.nn import MessagePassing
     from torch_geometric.typing import Adj, Size, OptTensor, Tensor
-    from torch_scatter import scatter_mean
+    from torch_geometric.utils import scatter
+    def scatter_mean(src, index, dim):
+        return scatter(src, index, dim=dim, reduce="mean")
 except:
     Tensor = OptTensor = Adj = MessagePassing = Size = object
     PYG_AVAILABLE = False
@@ -305,9 +307,10 @@ class EGNN_Sparse(MessagePassing):
             coll_dict = self._collect(self._user_args,
                                       edge_index, size, kwargs)
 
-        msg_kwargs = self.inspector.distribute('message', coll_dict)
-        aggr_kwargs = self.inspector.distribute('aggregate', coll_dict)
-        update_kwargs = self.inspector.distribute('update', coll_dict)
+        collect_args = getattr(self.inspector, 'collect_param_data', None) or self.inspector.distribute
+        msg_kwargs = collect_args('message', coll_dict)
+        aggr_kwargs = collect_args('aggregate', coll_dict)
+        update_kwargs = collect_args('update', coll_dict)
 
         #  get messages
         m_ij = self.message(**msg_kwargs)

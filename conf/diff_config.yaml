@@ -4,7 +4,6 @@ defaults:
   - diffusion: discrete_default
   - train: train_diff
   - comet: basic
-  - mask_prior: default
 
 hydra:
   run:
@@ -13,9 +12,6 @@ hydra:
 
 experiment:
   name: MapDiff
-
-prior_model:
-  path: pretrained_ipa_path
 
 dataset:
   train_dir: ./data/cath/cath_process/train/

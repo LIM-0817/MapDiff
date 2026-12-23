@@ -114,10 +114,9 @@ class Trainer(object):
 
             while self.step < self.train_num_steps:
                 self.model.train()
-                g_batch, ipa_batch = next(self.train_iterator)
-                g_batch, ipa_batch = g_batch.to(self.device), ipa_batch.to(self.device) if ipa_batch is not None else None
-                base_loss, mask_loss = self.model(g_batch, ipa_batch)
-                loss = base_loss + mask_loss
+                g_batch = next(self.train_iterator)
+                g_batch = g_batch.to(self.device)
+                loss = self.model(g_batch)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
 
@@ -130,8 +129,7 @@ class Trainer(object):
                 epoch_total_loss += loss.item()
 
                 if self.experiment:
-                    self.experiment.log_metric('train_base_loss', base_loss.item(), step=self.step, epoch=self.epoch)
-                    self.experiment.log_metric('train_mask_loss', mask_loss.item(), step=self.step, epoch=self.epoch)
+                    self.experiment.log_metric('train_base_loss', loss.item(), step=self.step, epoch=self.epoch)
                     self.experiment.log_metric('train_loss', loss.item(), step=self.step, epoch=self.epoch)
 
                 if self.step % self.iter_one_epoch == 0 and self.step != 0:
@@ -147,12 +145,12 @@ class Trainer(object):
                         all_logits = torch.tensor([])
                         all_seq = torch.tensor([])
                         recovery = []
-                        for g_batch, ipa_batch in tqdm(self.val_dataloader):
-                            g_batch, ipa_batch = g_batch.to(self.device), ipa_batch.to(self.device) if ipa_batch is not None else None
+                        for g_batch in tqdm(self.val_dataloader):
+                            g_batch = g_batch.to(self.device)
                             ens_logits = []
                             if self.sample_method == 'ddim':
                                 for _ in range(self.ensemble_num):
-                                    logits, sample_graph = self.model.mc_ddim_sample(g_batch, ipa_batch, diverse=True,
+                                    logits, sample_graph = self.model.mc_ddim_sample(g_batch, diverse=True,
                                                                                   step=self.ddim_steps)
                                     ens_logits.append(logits)
                             ens_logits_tensor = torch.stack(ens_logits)
@@ -209,12 +207,12 @@ class Trainer(object):
             all_seq = torch.tensor([])
             recovery = []
             nssr42, nssr62, nssr80, nssr90 = [], [], [], []
-            for g_batch, ipa_batch in self.test_dataloader:
-                g_batch, ipa_batch = g_batch.to(self.device), ipa_batch.to(self.device) if ipa_batch is not None else None
+            for g_batch in self.test_dataloader:
+                g_batch = g_batch.to(self.device)
                 ens_logits = []
                 if self.sample_method == 'ddim':
                     for _ in range(self.ensemble_num):
-                        logits, sample_graph = self.best_model.mc_ddim_sample(g_batch, ipa_batch, diverse=True, step=self.ddim_steps)
+                        logits, sample_graph = self.best_model.mc_ddim_sample(g_batch, diverse=True, step=self.ddim_steps)
                         ens_logits.append(logits)
                 ens_logits_tensor = torch.stack(ens_logits)
                 batch_logits = ens_logits_tensor.mean(dim=0).cpu()

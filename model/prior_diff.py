@@ -2,24 +2,22 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from tqdm import tqdm
-from utils import PredefinedNoiseScheduleDiscrete, get_entropy, fuse_logits_by_log_probs, sin_mask_ratio_adapter
+from utils import PredefinedNoiseScheduleDiscrete
 from model.diffusion import DiscreteUniformTransition, BlosumTransition, DiscreteMarginalTransition
 
 
 class Prior_Diff(nn.Module):
-    def __init__(self, model, prior_model, timesteps=500, loss_type='CE', objective='pred_x0', noise_type='marginal',
-                 sample_method='ddim', min_mask_ratio=0.4, dev_mask_ratio=0.1, ensemble_num=50,
+    def __init__(self, model, timesteps=500, loss_type='CE', objective='pred_x0', noise_type='marginal',
+                 sample_method='ddim', ensemble_num=50,
                  marginal_dist_path='data/train_magrinal_x.pt'):
         super().__init__()
         self.model = model
-        self.prior_model = prior_model
+        self.refine = None
         self.objective = objective
         self.timesteps = timesteps
         self.loss_type = loss_type
         self.noise_type = noise_type
         self.sample_method = sample_method
-        self.min_mask_ratio = min_mask_ratio
-        self.dev_mask_ratio = dev_mask_ratio
         self.ensemble_num = ensemble_num
         if noise_type == 'uniform':
             self.transition_model = DiscreteUniformTransition(x_classes=20)
@@ -156,7 +154,7 @@ class Prior_Diff(nn.Module):
 
         return out  # [N,d_t-1]
 
-    def sample_p_zs_given_zt(self, t, s, zt, g_data, ipa_data, cond, diverse, sample_type, last_step):
+    def sample_p_zs_given_zt(self, t, s, zt, g_data, cond, diverse, sample_type, last_step):
         """
         sample zs~p(zs|zt)
         """
@@ -180,34 +178,9 @@ class Prior_Diff(nn.Module):
         noise_data = g_data.clone()
         noise_data.x = zt
 
-        ipa_noise_data = ipa_data.clone()
-        base_logits = self.model(noise_data, t * self.timesteps)
-        log_probs = F.log_softmax(base_logits, dim=-1)
-        base_pred_x = log_probs.argmax(dim=-1)
-        base_pred_x = F.one_hot(base_pred_x, num_classes=20).float()
-
-        entropy = get_entropy(log_probs)
-        mask_entropy = torch.zeros_like(entropy, dtype=torch.bool)
-        unique_batches = noise_data.batch.unique()
-
-        mask_ratios = sin_mask_ratio_adapter(1 - alpha_t_bar, max_deviation=self.dev_mask_ratio, center=self.min_mask_ratio)
-        for mask_ratio, b in zip(mask_ratios, unique_batches):
-            mask_entropy[noise_data.batch == b] = entropy[noise_data.batch == b] > torch.quantile(
-                entropy[noise_data.batch == b], 1 - mask_ratio)
-
-        ipa_noise_data.x_mask[ipa_noise_data.x_pad == 1] = mask_entropy.long()
-        ipa_noise_data.x[ipa_noise_data.x_pad == 1] = base_pred_x
-
-        prior_logits = self.prior_model(ipa_noise_data.x, ipa_noise_data.atom_pos, ipa_noise_data.x_mask,
-                                        ipa_noise_data.x_pad)
-        prior_log_probs = F.log_softmax(prior_logits, dim=-1)
-
-        prior_logits = prior_logits[ipa_noise_data.x_pad == 1]
-        prior_log_probs = prior_log_probs[ipa_noise_data.x_pad == 1]
-
-        # fuse log probs
-        logits = fuse_logits_by_log_probs([log_probs, prior_log_probs], [base_logits, prior_logits])
-        # logits = prior_logits
+        logits = self.model(noise_data, t * self.timesteps)
+        if self.refine is not None:
+            logits = self.refine(logits, last_step)
         pred_X = F.softmax(logits, dim=-1)
 
         if last_step:
@@ -231,7 +204,7 @@ class Prior_Diff(nn.Module):
 
         return None, predicted_X_s
 
-    def mc_ddim_sample(self, g_data, ipa_data=None, cond=False, diverse=True, stop=0, step=50):
+    def mc_ddim_sample(self, g_data, cond=False, diverse=True, stop=0, step=50):
         if self.noise_type == 'uniform' or self.noise_type == 'blosum':
             limit_dist = torch.ones(20) / 20
         elif self.noise_type == 'marginal':
@@ -245,11 +218,11 @@ class Prior_Diff(nn.Module):
             t_array = s_array + step
             s_norm = s_array / self.timesteps
             t_norm = t_array / self.timesteps
-            logits, zt = self.sample_p_zs_given_zt(t_norm, s_norm, zt, g_data, ipa_data, cond, diverse, self.sample_method,
+            logits, zt = self.sample_p_zs_given_zt(t_norm, s_norm, zt, g_data, cond, diverse, self.sample_method,
                                                    last_step=s_int == 0)
         return logits, zt
 
-    def forward(self, g_data, ipa_data=None):
+    def forward(self, g_data):
         t_int = torch.randint(0, self.timesteps + 1, size=(g_data.batch[-1] + 1, 1), device=g_data.x.device).float()
         noise_data, alpha_t_bar = self.apply_noise(g_data, t_int)
 
@@ -259,24 +232,4 @@ class Prior_Diff(nn.Module):
             raise ValueError(f'unknown objective {self.objective}')
 
         base_logits = self.model(noise_data, t_int)
-        log_probs = F.log_softmax(base_logits, dim=-1)
-        base_pred_x = log_probs.argmax(dim=-1)
-        # one-hot encoding base_pred_x
-        base_pred_x = F.one_hot(base_pred_x, num_classes=20).float()
-        entropy = get_entropy(log_probs)
-        mask_entropy = torch.zeros_like(entropy, dtype=torch.bool)
-        unique_batches = noise_data.batch.unique()
-
-        mask_ratios = sin_mask_ratio_adapter(1 - alpha_t_bar, max_deviation=self.dev_mask_ratio, center=self.min_mask_ratio)
-        for mask_ratio, b in zip(mask_ratios, unique_batches):
-            mask_entropy[noise_data.batch == b] = entropy[noise_data.batch == b] > torch.quantile(
-                entropy[noise_data.batch == b], 1 - mask_ratio)
-
-        ipa_data.x_mask[ipa_data.x_pad == 1] = mask_entropy.long()
-        ipa_data.x[ipa_data.x_pad == 1] = base_pred_x
-
-        prior_logits = self.prior_model(ipa_data.x, ipa_data.atom_pos, ipa_data.x_mask, ipa_data.x_pad)
-        base_loss = self.loss_fn(base_logits, target, reduction='mean')
-        mask_loss = self.loss_fn(prior_logits[ipa_data.x_mask == 1], ipa_data.label[ipa_data.x_mask == 1], reduction='mean')
-
-        return base_loss, mask_loss
+        return self.loss_fn(base_logits, target, reduction='mean')
